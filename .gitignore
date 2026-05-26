@@ -1,0 +1,22 @@
+node_modules/
+.env
+*.log
+npm-debug.log*
+
+# Docker volumes (local only)
+pgdata/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# Build output
+frontend/dist/

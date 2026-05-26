@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-leadforge}
+      POSTGRES_USER: ${DB_USER:-leadforge}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-leadforge_pass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-leadforge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build: ./leadforge/backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-leadforge}
+      DB_USER: ${DB_USER:-leadforge}
+      DB_PASSWORD: ${DB_PASSWORD:-leadforge_pass}
+      DB_SSL: "false"
+      JWT_SECRET: ${JWT_SECRET:-leadforge_jwt_secret_change_in_prod}
+      JWT_EXPIRES_IN: 7d
+      BCRYPT_ROUNDS: 10
+      PORT: 3001
+      NODE_ENV: production
+      FRONTEND_URL: "*"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SAM_API_KEY: ${SAM_API_KEY:-}
+      SAM_BASE_URL: https://api.sam.gov/prod/opportunities/v2/search
+      RATE_LIMIT_WINDOW_MS: 900000
+      RATE_LIMIT_MAX: 100
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
