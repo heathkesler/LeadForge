@@ -1,0 +1,42 @@
+# LeadForge — Production Caddyfile
+# Mirrors the VHS Caddyfile pattern
+
+:80 {
+    # API routes go directly to the backend
+    handle /api/* {
+        reverse_proxy backend:3001
+    }
+
+    # Health check
+    handle /health {
+        reverse_proxy backend:3001/health
+    }
+
+    # Frontend (SPA — catch-all)
+    handle {
+        reverse_proxy frontend:80
+    }
+
+    log {
+        output stdout
+        format console
+    }
+}
+
+# Uncomment and set your domain for auto-HTTPS (Caddy provisions the cert):
+# yourdomain.com {
+#     handle /api/* {
+#         reverse_proxy backend:3001
+#     }
+#     handle /health {
+#         reverse_proxy backend:3001/health
+#     }
+#     handle {
+#         reverse_proxy frontend:80
+#     }
+#     encode gzip
+#     log {
+#         output stdout
+#         format json
+#     }
+# }

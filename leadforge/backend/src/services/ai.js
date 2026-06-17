@@ -1,16 +1,18 @@
 const { query } = require('../db/pool');
 const { v4: uuidv4 } = require('uuid');
 
+const GROK_API = 'https://api.x.ai/v1/chat/completions';
+
 // ── TOKEN COST ESTIMATES (USD per 1K tokens) ──────────────────────────────────
 const MODEL_COSTS = {
-  'claude-haiku-3':           { input: 0.00025, output: 0.00125 },
-  'claude-sonnet-4-20250514': { input: 0.003,   output: 0.015   },
-  'claude-opus-4-5':          { input: 0.015,   output: 0.075   },
+  'grok-3':      { input: 0.003,  output: 0.015  },
+  'grok-3-fast': { input: 0.0006, output: 0.004  },
+  'grok-2':      { input: 0.002,  output: 0.010  },
 };
 
 // ── AI GENERATION SERVICE ─────────────────────────────────────────────────────
 async function generateLeads({ user, niche, filters, count }) {
-  const model    = user.ai_model || 'claude-sonnet-4-20250514';
+  const model    = user.ai_model || 'grok-3';
   const isGov    = !!(filters.isGov || niche.is_gov_mode);
   const runId    = uuidv4();
 
@@ -27,27 +29,28 @@ async function generateLeads({ user, niche, filters, count }) {
   let inputTokens = 0, outputTokens = 0;
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
+    const response = await fetch(GROK_API, {
       method:  'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-api-key': process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
+        'Authorization': `Bearer ${process.env.GROK_API_KEY}`,
       },
       body: JSON.stringify({
         model,
         max_tokens: 4096,
-        system: 'You are a professional B2B lead generation AI. Always return valid JSON arrays only. No markdown, no explanation, no preamble.',
-        messages: [{ role: 'user', content: prompt }],
+        messages: [
+          { role: 'system', content: 'You are a professional B2B lead generation AI. Always return valid JSON arrays only. No markdown, no explanation, no preamble.' },
+          { role: 'user', content: prompt },
+        ],
       }),
     });
 
     const data = await response.json();
-    rawText      = data.content?.find(b => b.type === 'text')?.text || '[]';
-    inputTokens  = data.usage?.input_tokens  || 0;
-    outputTokens = data.usage?.output_tokens || 0;
+    rawText      = data.choices?.[0]?.message?.content || '[]';
+    inputTokens  = data.usage?.prompt_tokens     || 0;
+    outputTokens = data.usage?.completion_tokens || 0;
 
-    const costs = MODEL_COSTS[model] || MODEL_COSTS['claude-sonnet-4-20250514'];
+    const costs = MODEL_COSTS[model] || MODEL_COSTS['grok-3'];
     const costUsd = (inputTokens / 1000 * costs.input) + (outputTokens / 1000 * costs.output);
     const durationMs = Date.now() - startMs;
 

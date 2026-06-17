@@ -12,13 +12,25 @@ const api = {
   async req(method, path, body) {
     const res = await fetch(`${API_BASE}${path}`, { method, headers: this.headers(), ...(body ? { body: JSON.stringify(body) } : {}) });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(json.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = json;
+      throw err;
+    }
     return json;
   },
   get:    (path)       => api.req("GET",    path),
   post:   (path, body) => api.req("POST",   path, body),
   patch:  (path, body) => api.req("PATCH",  path, body),
   delete: (path)       => api.req("DELETE", path),
+
+  billing: {
+    status:   ()              => api.get("/billing/status"),
+    plans:    ()              => api.get("/billing/plans"),
+    checkout: (plan_id, interval) => api.post("/billing/checkout", { plan_id, interval }),
+    portal:   ()              => api.post("/billing/portal"),
+  },
 };
 
 // ── STATUS CONFIG ─────────────────────────────────────────────────────────────
@@ -244,8 +256,136 @@ function LeadCard({ lead, accent, onUpdate, index }) {
   );
 }
 
+// ── PRICING MODAL ─────────────────────────────────────────────────────────────
+function PricingModal({ onClose, currentPlanName, currentSubscriptionStatus, stripeSubscriptionId }) {
+  const [plans, setPlans] = useState([]);
+  const [interval, setInterval] = useState("month");
+  const [loading, setLoading] = useState(true);
+  const [checkoutLoading, setCheckoutLoading] = useState(null);
+  const [portalLoading, setPortalLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api.billing.plans().then(d => { setPlans(d.plans || []); setLoading(false); }).catch(() => setLoading(false));
+  }, []);
+
+  const PLAN_COLORS = {
+    starter:      { accent: "#6366f1", badge: "#6366f122", border: "#6366f144" },
+    growth:       { accent: "#22d3ee", badge: "#22d3ee22", border: "#22d3ee44" },
+    professional: { accent: "#a78bfa", badge: "#a78bfa22", border: "#a78bfa44" },
+    enterprise:   { accent: "#f59e0b", badge: "#f59e0b22", border: "#f59e0b44" },
+  };
+
+  const handleCheckout = async (planId, planName) => {
+    setCheckoutLoading(planId); setError("");
+    try {
+      const data = await api.billing.checkout(planId, interval);
+      window.location.href = data.url;
+    } catch (e) { setError(e.message); setCheckoutLoading(null); }
+  };
+
+  const handlePortal = async () => {
+    setPortalLoading(true); setError("");
+    try {
+      const data = await api.billing.portal();
+      window.location.href = data.url;
+    } catch (e) { setError(e.message); setPortalLoading(false); }
+  };
+
+  return (
+    <div style={{ position:"fixed", inset:0, background:"#00000099", zIndex:1000, display:"flex", alignItems:"center", justifyContent:"center", padding:20 }} onClick={e => e.target===e.currentTarget && onClose()}>
+      <div style={{ background:"#030c18", border:"1px solid #0c1f35", borderRadius:20, width:"100%", maxWidth:860, maxHeight:"90vh", overflowY:"auto", padding:"32px 36px", position:"relative" }}>
+        <button onClick={onClose} style={{ position:"absolute", top:16, right:16, background:"#07111e", border:"1px solid #0c1f35", color:"#475569", borderRadius:8, width:32, height:32, cursor:"pointer", fontSize:16 }}>✕</button>
+
+        <div style={{ textAlign:"center", marginBottom:28 }}>
+          <h2 style={{ color:"#f1f5f9", fontSize:26, fontWeight:900, margin:"0 0 8px", letterSpacing:-0.5 }}>Choose Your Plan</h2>
+          <p style={{ color:"#475569", fontSize:13, margin:"0 0 20px" }}>Scale your lead generation with AI-powered prospecting</p>
+
+          {/* Interval toggle */}
+          <div style={{ display:"inline-flex", background:"#07111e", border:"1px solid #0c1f35", borderRadius:12, padding:4, gap:4 }}>
+            {["month","year"].map(iv => (
+              <button key={iv} onClick={() => setInterval(iv)} style={{
+                padding:"7px 18px", borderRadius:9, border:"none", cursor:"pointer", fontSize:12, fontWeight:700, transition:"all 0.15s",
+                background: interval===iv ? "#6366f1" : "transparent",
+                color: interval===iv ? "#fff" : "#475569",
+              }}>
+                {iv==="month" ? "Monthly" : "Annual"}{iv==="year" && <span style={{ color:"#4ade80", fontSize:10, marginLeft:5 }}>Save 20%</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {error && <div style={{ background:"#450a0a", border:"1px solid #ef444444", borderRadius:8, padding:"10px 14px", color:"#fca5a5", fontSize:12, marginBottom:20, textAlign:"center" }}>{error}</div>}
+
+        {loading ? <Spinner/> : (
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:14 }}>
+            {plans.map(plan => {
+              const c = PLAN_COLORS[plan.name] || PLAN_COLORS.starter;
+              const isCurrent = plan.name === currentPlanName;
+              const price = interval==="year" && plan.price_annual
+                ? (plan.price_annual / 12).toFixed(0)
+                : plan.price_monthly;
+              const features = Array.isArray(plan.features) ? plan.features : JSON.parse(plan.features||"[]");
+
+              return (
+                <div key={plan.id} style={{ background:"#050d1a", border:`2px solid ${isCurrent ? c.accent : "#0c1f35"}`, borderRadius:14, padding:"20px 18px", display:"flex", flexDirection:"column", position:"relative" }}>
+                  {isCurrent && (
+                    <div style={{ position:"absolute", top:-11, left:"50%", transform:"translateX(-50%)", background:c.accent, color:"#fff", fontSize:10, fontWeight:800, letterSpacing:1, borderRadius:999, padding:"3px 12px" }}>CURRENT</div>
+                  )}
+                  <div style={{ marginBottom:4 }}>
+                    <div style={{ color:c.accent, fontSize:11, fontWeight:800, letterSpacing:1.5, marginBottom:6 }}>{plan.display_name?.toUpperCase()}</div>
+                    <div>
+                      <span style={{ color:"#f1f5f9", fontSize:28, fontWeight:900 }}>${price}</span>
+                      <span style={{ color:"#475569", fontSize:12 }}>/mo</span>
+                    </div>
+                    {interval==="year" && plan.price_annual && (
+                      <div style={{ color:"#4ade80", fontSize:10, marginTop:2 }}>Billed ${plan.price_annual}/yr</div>
+                    )}
+                  </div>
+
+                  <div style={{ flex:1, margin:"14px 0" }}>
+                    {features.map((f,i) => (
+                      <div key={i} style={{ display:"flex", gap:7, marginBottom:6, fontSize:11, color:"#64748b", alignItems:"flex-start" }}>
+                        <span style={{ color:c.accent, marginTop:1, flexShrink:0 }}>✓</span>{f}
+                      </div>
+                    ))}
+                  </div>
+
+                  {isCurrent ? (
+                    <div>
+                      <div style={{ background:c.badge, border:`1px solid ${c.border}`, color:c.accent, borderRadius:9, padding:"8px", fontSize:12, fontWeight:700, textAlign:"center", marginBottom:stripeSubscriptionId ? 8 : 0 }}>
+                        Current Plan
+                      </div>
+                      {stripeSubscriptionId && (
+                        <button onClick={handlePortal} disabled={portalLoading} style={{ width:"100%", background:"transparent", border:`1px solid #0c1f35`, color:"#475569", borderRadius:9, padding:"6px", fontSize:11, cursor:"pointer" }}>
+                          {portalLoading ? "Loading..." : "Manage billing →"}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <button onClick={() => handleCheckout(plan.id, plan.name)} disabled={!!checkoutLoading} style={{
+                      width:"100%", padding:"9px", background: checkoutLoading===plan.id ? "#0c1f35" : `linear-gradient(135deg,${c.accent}cc,${c.accent})`,
+                      border:"none", borderRadius:9, color: checkoutLoading===plan.id ? "#334155" : "#fff",
+                      fontWeight:800, fontSize:12, cursor: checkoutLoading ? "not-allowed" : "pointer",
+                      boxShadow: checkoutLoading ? "none" : `0 3px 14px ${c.accent}44`,
+                    }}>
+                      {checkoutLoading===plan.id ? "Loading..." : `Upgrade →`}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <p style={{ color:"#1e3a5f", fontSize:11, textAlign:"center", marginTop:20 }}>Cancel anytime · Starter plans include a 14-day free trial · Billed via Stripe</p>
+      </div>
+    </div>
+  );
+}
+
 // ── GENERATE PANEL ────────────────────────────────────────────────────────────
-function GeneratePanel({ user, onLeadsGenerated }) {
+function GeneratePanel({ user, onLeadsGenerated, billing, onUpgrade }) {
   const niche = user;  // niche fields merged into user from backend
   const [filters, setFilters] = useState({
     targetType: "", location: "", budget: "", keywords: "", companySize: "any", count: 8,
@@ -254,13 +394,19 @@ function GeneratePanel({ user, onLeadsGenerated }) {
   });
   const [loading, setLoading] = useState(false);
   const [leads, setLeads] = useState([]);
-  const [usage, setUsage] = useState(null);
   const [error, setError] = useState("");
   const setF = (k, v) => setFilters(p => ({ ...p, [k]: v }));
   const isGov = user.is_gov_mode;
   const accent = user.accent_color || "#6366f1";
 
+  const sub = billing?.subscription || {};
+  const runsUsed  = sub.runs_used  ?? 0;
+  const runsLimit = sub.runs_per_month ?? user.leads_per_run ?? 10;
+  const runsLeft  = Math.max(0, runsLimit - runsUsed);
+  const atLimit   = runsLeft === 0;
+
   const generate = async () => {
+    if (atLimit) { onUpgrade?.(); return; }
     setLoading(true); setLeads([]); setError("");
     try {
       const res = await api.post("/generate", {
@@ -269,9 +415,11 @@ function GeneratePanel({ user, onLeadsGenerated }) {
         filters,
       });
       setLeads(res.leads || []);
-      setUsage(res.usage);
       if (onLeadsGenerated) onLeadsGenerated();
-    } catch(e) { setError(e.message); }
+    } catch(e) {
+      if (e.status === 402 || e.status === 429) onUpgrade?.();
+      else setError(e.message);
+    }
     setLoading(false);
   };
 
@@ -366,29 +514,41 @@ function GeneratePanel({ user, onLeadsGenerated }) {
           </div>
         </div>
 
-        <button onClick={generate} disabled={loading} style={{
-          width:"100%", padding:"11px",
-          background: loading ? "#0c1f35" : `linear-gradient(135deg,${accent}cc,${accent})`,
-          border:"none", borderRadius:10, color: loading ? "#334155" : "#fff",
-          fontWeight:800, fontSize:13, cursor: loading ? "not-allowed" : "pointer",
-          boxShadow: loading ? "none" : `0 4px 18px ${accent}44`, transition:"all 0.2s",
-        }}>
-          {loading ? "⚡ Generating..." : "⚡ Generate Leads"}
-        </button>
-
-        {usage && (
-          <div style={{ marginTop:16, background:"#07111e", borderRadius:10, padding:12, border:"1px solid #0c1f35" }}>
-            <div style={{ fontSize:10, color:"#334155", letterSpacing:1, marginBottom:8 }}>PLAN USAGE</div>
-            <div style={{ display:"flex", justifyContent:"space-between", fontSize:11, marginBottom:4 }}>
-              <span style={{ color:"#475569" }}>Runs this month</span>
-              <span style={{ color:"#64748b" }}>{usage.used} / {usage.limit}</span>
-            </div>
-            <div style={{ background:"#0a1628", borderRadius:999, height:4 }}>
-              <div style={{ width:`${Math.min((usage.used/usage.limit)*100,100)}%`, height:"100%", background:accent, borderRadius:999, transition:"width 0.4s" }}/>
-            </div>
-            <div style={{ color:"#334155", fontSize:10, marginTop:4 }}>{usage.remaining} runs remaining</div>
-          </div>
+        {atLimit ? (
+          <button onClick={() => onUpgrade?.()} style={{
+            width:"100%", padding:"11px",
+            background:"linear-gradient(135deg,#f59e0bcc,#f59e0b)",
+            border:"none", borderRadius:10, color:"#fff",
+            fontWeight:800, fontSize:13, cursor:"pointer",
+            boxShadow:"0 4px 18px #f59e0b44",
+          }}>
+            ⚡ Upgrade to Generate More
+          </button>
+        ) : (
+          <button onClick={generate} disabled={loading} style={{
+            width:"100%", padding:"11px",
+            background: loading ? "#0c1f35" : `linear-gradient(135deg,${accent}cc,${accent})`,
+            border:"none", borderRadius:10, color: loading ? "#334155" : "#fff",
+            fontWeight:800, fontSize:13, cursor: loading ? "not-allowed" : "pointer",
+            boxShadow: loading ? "none" : `0 4px 18px ${accent}44`, transition:"all 0.2s",
+          }}>
+            {loading ? "⚡ Generating..." : "⚡ Generate Leads"}
+          </button>
         )}
+
+        {/* Usage bar — always visible */}
+        <div style={{ marginTop:14, background:"#07111e", borderRadius:10, padding:12, border:"1px solid #0c1f35" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", fontSize:10, color:"#334155", letterSpacing:1, marginBottom:6 }}>
+            <span>RUNS THIS MONTH</span>
+            <span style={{ color: atLimit ? "#ef4444" : "#64748b" }}>{runsUsed} / {runsLimit}</span>
+          </div>
+          <div style={{ background:"#0a1628", borderRadius:999, height:4 }}>
+            <div style={{ width:`${Math.min((runsUsed/runsLimit)*100,100)}%`, height:"100%", background: atLimit ? "#ef4444" : accent, borderRadius:999, transition:"width 0.4s" }}/>
+          </div>
+          <div style={{ color: atLimit ? "#ef444488" : "#334155", fontSize:10, marginTop:4 }}>
+            {atLimit ? "Limit reached — upgrade for more runs" : `${runsLeft} run${runsLeft!==1?"s":""} remaining`}
+          </div>
+        </div>
       </div>
 
       {/* Results */}
@@ -604,20 +764,26 @@ const LS = { color:"#475569", fontSize:10, letterSpacing:1.5, display:"block", m
 const IS = { width:"100%", boxSizing:"border-box", background:"#07111e", border:"1px solid #0c1f35", borderRadius:8, padding:"9px 12px", color:"#e2e8f0", fontSize:12, outline:"none", fontFamily:"inherit" };
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [tab, setTab]   = useState("dashboard");
+  const [user, setUser]           = useState(null);
+  const [tab, setTab]             = useState("dashboard");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [billing, setBilling]     = useState(null);
+  const [showPricing, setShowPricing] = useState(false);
+
+  const loadBilling = useCallback(async () => {
+    try { const d = await api.billing.status(); setBilling(d); } catch {}
+  }, []);
 
   useEffect(() => {
     api.loadToken();
     if (api._token) {
-      api.get("/auth/me").then(d => setUser(d.user)).catch(() => api.setToken(null));
+      api.get("/auth/me").then(d => { setUser(d.user); loadBilling(); }).catch(() => api.setToken(null));
     }
-  }, []);
+  }, [loadBilling]);
 
-  const handleLogin = (u) => { setUser(u); setTab("dashboard"); };
-  const handleLogout = () => { api.setToken(null); setUser(null); };
-  const refresh = () => setRefreshKey(k => k+1);
+  const handleLogin = (u) => { setUser(u); setTab("dashboard"); loadBilling(); };
+  const handleLogout = () => { api.setToken(null); setUser(null); setBilling(null); };
+  const refresh = () => { setRefreshKey(k => k+1); loadBilling(); };
 
   if (!user) return <AuthScreen onLogin={handleLogin}/>;
 
@@ -655,8 +821,37 @@ export default function App() {
           </div>
           <div style={{ marginTop:10, background:"#07111e", borderRadius:8, padding:"7px 10px", border:`1px solid ${accent}22` }}>
             <div style={{ color:accent, fontSize:10, fontWeight:700, letterSpacing:1 }}>{user.niche_label?.toUpperCase()}</div>
-            <div style={{ color:"#334155", fontSize:10 }}>{user.plan_name} plan</div>
+            <div style={{ color:"#334155", fontSize:10 }}>{billing?.subscription?.plan_display || user.plan_name} plan</div>
           </div>
+
+          {/* Plan usage bar */}
+          {billing?.subscription && (() => {
+            const sub = billing.subscription;
+            const used  = sub.runs_used  ?? 0;
+            const limit = sub.runs_per_month ?? 10;
+            const pct   = Math.min((used/limit)*100, 100);
+            const warn  = pct >= 80;
+            return (
+              <div style={{ marginTop:10 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", fontSize:10, color:"#334155", marginBottom:4 }}>
+                  <span>Runs this month</span>
+                  <span style={{ color: warn ? "#ef4444" : "#475569" }}>{used}/{limit}</span>
+                </div>
+                <div style={{ background:"#0a1628", borderRadius:999, height:3 }}>
+                  <div style={{ width:`${pct}%`, height:"100%", background: warn ? "#ef4444" : accent, borderRadius:999, transition:"width 0.4s" }}/>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Upgrade CTA */}
+          <button onClick={() => setShowPricing(true)} style={{
+            width:"100%", marginTop:10, padding:"7px", background:"linear-gradient(135deg,#6366f133,#6366f111)",
+            border:"1px solid #6366f144", borderRadius:8, color:"#a5b4fc", fontSize:11, fontWeight:700,
+            cursor:"pointer", letterSpacing:0.5,
+          }}>
+            ⚡ Upgrade Plan
+          </button>
         </div>
 
         {/* Nav */}
@@ -687,9 +882,19 @@ export default function App() {
       {/* Main content */}
       <div style={{ flex:1, overflow:"hidden" }}>
         {tab==="dashboard" && <Dashboard user={user} refreshKey={refreshKey}/>}
-        {tab==="generate"  && <GeneratePanel user={user} onLeadsGenerated={refresh}/>}
+        {tab==="generate"  && <GeneratePanel user={user} onLeadsGenerated={refresh} billing={billing} onUpgrade={() => setShowPricing(true)}/>}
         {tab==="pipeline"  && <PipelineView user={user}/>}
       </div>
+
+      {/* Pricing modal */}
+      {showPricing && (
+        <PricingModal
+          onClose={() => setShowPricing(false)}
+          currentPlanName={billing?.subscription?.plan_name}
+          currentSubscriptionStatus={billing?.subscription?.subscription_status}
+          stripeSubscriptionId={billing?.subscription?.stripe_subscription_id}
+        />
+      )}
     </div>
   );
 }

@@ -1,0 +1,84 @@
+name: leadforge
+
+services:
+  # ─── Database ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-leadforge}
+      POSTGRES_USER: ${DB_USER:-leadforge}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-leadforge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # ─── Backend (Node/Express) ──────────────────────────────────────────────
+  backend:
+    build: ./leadforge/backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-leadforge}
+      DB_USER: ${DB_USER:-leadforge}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_SSL: "false"
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 7d
+      BCRYPT_ROUNDS: 12
+      FRONTEND_URL: ${FRONTEND_URL:-*}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SAM_API_KEY: ${SAM_API_KEY:-}
+      SAM_BASE_URL: https://api.sam.gov/prod/opportunities/v2/search
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_STARTER_MONTH: ${STRIPE_PRICE_STARTER_MONTH:-}
+      STRIPE_PRICE_GROWTH_MONTH: ${STRIPE_PRICE_GROWTH_MONTH:-}
+      STRIPE_PRICE_PROFESSIONAL_MONTH: ${STRIPE_PRICE_PROFESSIONAL_MONTH:-}
+      STRIPE_PRICE_ENTERPRISE_MONTH: ${STRIPE_PRICE_ENTERPRISE_MONTH:-}
+      STRIPE_PRICE_STARTER_YEAR: ${STRIPE_PRICE_STARTER_YEAR:-}
+      STRIPE_PRICE_GROWTH_YEAR: ${STRIPE_PRICE_GROWTH_YEAR:-}
+      STRIPE_PRICE_PROFESSIONAL_YEAR: ${STRIPE_PRICE_PROFESSIONAL_YEAR:-}
+      STRIPE_PRICE_ENTERPRISE_YEAR: ${STRIPE_PRICE_ENTERPRISE_YEAR:-}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-900000}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
+    restart: unless-stopped
+
+  # ─── Frontend (React → Nginx) ───────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      - backend
+    restart: unless-stopped
+    # No published ports — Caddy routes traffic internally
+
+  # ─── Reverse Proxy (Caddy — handles HTTP + auto-HTTPS) ─────────────────
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.prod:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
